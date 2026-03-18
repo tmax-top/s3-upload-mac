@@ -1,0 +1,32 @@
+# Build outputs
+build/bin
+build/windows
+build/darwin
+
+# Frontend
+node_modules
+frontend/dist
+frontend/.env
+frontend/.env.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Go
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+vendor/
+
+# Wails
+.env
