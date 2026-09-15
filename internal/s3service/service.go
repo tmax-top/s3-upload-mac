@@ -1,6 +1,7 @@
 package s3service
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -133,6 +134,9 @@ type AccountConfig struct {
 	SecretKey string `json:"secretKey"`
 	Region    string `json:"region"`
 	Endpoint  string `json:"endpoint,omitempty"`
+	// Bucket 账号组里的「指定 Bucket」（无 ListAllMyBuckets 权限时使用）。
+	// TestConnection 用它来判断能否走桶级探测，避免误报权限错误。
+	Bucket string `json:"bucket,omitempty"`
 }
 
 // BucketInfo Bucket 信息
@@ -208,6 +212,12 @@ func (s *S3Service) getSession(config AccountConfig) (*session.Session, error) {
 }
 
 // TestConnection 测试连接
+//
+// 探测方式按 AK 的权限范围自适应：
+//   - 配置了「指定 Bucket」：用 ListObjects(MaxKeys=1) 探活，只需要桶级 s3:ListBucket，
+//     不要求账号级 s3:ListAllMyBuckets（只读/只写类 AK 通常没有这个权限）
+//   - 未配置 Bucket：只能调 ListBuckets，此时缺 s3:ListAllMyBuckets 要明确提示，
+//     而不是丢一个裸的 AccessDenied 出去
 func (s *S3Service) TestConnection(config AccountConfig) error {
 	sess, err := s.getSession(config)
 	if err != nil {
@@ -215,12 +225,46 @@ func (s *S3Service) TestConnection(config AccountConfig) error {
 	}
 
 	svc := s3.New(sess)
-	_, err = svc.ListBuckets(&s3.ListBucketsInput{})
-	if err != nil {
+
+	if bucket := strings.TrimSpace(config.Bucket); bucket != "" {
+		return testBucketAccess(svc, bucket)
+	}
+
+	if _, err = svc.ListBuckets(&s3.ListBucketsInput{}); err != nil {
+		if isAccessDenied(err) {
+			return fmt.Errorf("该 AK 没有 s3:ListAllMyBuckets 权限，无法列出 Bucket 列表。" +
+				"这是账号级权限，桶级策略给不了；请在账号组里填写「指定 Bucket」后重试")
+		}
 		return fmt.Errorf("连接测试失败: %w", err)
 	}
 
 	return nil
+}
+
+// testBucketAccess 用桶级只读操作验证连通性与权限，不需要账号级权限
+func testBucketAccess(svc *s3.S3, bucket string) error {
+	_, err := svc.ListObjects(&s3.ListObjectsInput{
+		Bucket:  aws.String(bucket),
+		MaxKeys: aws.Int64(1),
+	})
+	if err == nil {
+		return nil
+	}
+
+	if isAccessDenied(err) {
+		return fmt.Errorf("凭据有效，但当前 AK 缺少桶 %q 的 s3:ListBucket 权限", bucket)
+	}
+	// 桶不存在、Region 不匹配、网络异常等都走这里，保留原始错误便于排查
+	return fmt.Errorf("测试桶 %q 失败: %w", bucket, err)
+}
+
+// isAccessDenied 判断是否为权限不足（AccessDenied）
+func isAccessDenied(err error) bool {
+	var awsErr awserr.Error
+	if errors.As(err, &awsErr) && awsErr.Code() == "AccessDenied" {
+		return true
+	}
+	return strings.Contains(err.Error(), "AccessDenied")
 }
 
 // ListBuckets 列出所有 Bucket

@@ -18,6 +18,8 @@ interface AccountConfig {
   secretKey: string
   region: string
   endpoint?: string
+  // 指定 Bucket：后端 TestConnection 据此决定走桶级探测还是 ListBuckets
+  bucket?: string
 }
 
 // 从 AccountGroup 转换为 AccountConfig
@@ -26,7 +28,8 @@ function toAccountConfig(account: AccountGroup): AccountConfig {
     accessKey: account.accessKey,
     secretKey: account.secretKey,
     region: account.region,
-    endpoint: account.endpoint
+    endpoint: account.endpoint,
+    bucket: account.bucket
   }
 }
 

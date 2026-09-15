@@ -30,3 +30,12 @@ vendor/
 
 # Wails
 .env
+
+# 本地构建缓存（GOPATH/GOMODCACHE/GOCACHE），避免污染系统 gopath
+.build-cache/
+
+# 本地协作工具数据（AI 助手工作笔记等），属于个人环境状态，不进仓库
+.workbuddy/
+
+# 代码索引工具本地数据
+.codegraph/

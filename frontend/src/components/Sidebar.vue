@@ -119,9 +119,13 @@ async function handleTestConnection() {
   isTesting.value = true
   try {
     await apiTestConnection(currentAccount.value)
-    message.success('连接成功！')
+    const scope = currentAccount.value.bucket
+      ? `（桶级权限 · ${currentAccount.value.bucket}）`
+      : '（账号级权限 · ListBuckets）'
+    message.success('连接成功！' + scope, { duration: 4000 })
   } catch (e: any) {
-    message.error('连接失败: ' + (e.message || e))
+    // 后端返回的文案已自带原因，这里不再拼「连接失败」前缀，避免误导
+    message.error(e.message || String(e), { duration: 8000 })
   } finally {
     isTesting.value = false
   }

@@ -96,6 +96,10 @@ function handleSave() {
     message.warning('请输入 Secret Key')
     return
   }
+  if (!formData.value.bucket.trim()) {
+    message.warning('请输入指定 Bucket')
+    return
+  }
   
   emit('save', {
     name: formData.value.name.trim(),
@@ -103,7 +107,7 @@ function handleSave() {
     secretKey: formData.value.secretKey.trim(),
     region: formData.value.region,
     endpoint: formData.value.endpoint.trim() || undefined,
-    bucket: formData.value.bucket.trim() || undefined,
+    bucket: formData.value.bucket.trim(),
     cdnDomain: formData.value.cdnDomain.trim() || undefined
   })
 }
@@ -140,8 +144,11 @@ function handleSave() {
         <NFormItem label="自定义端点">
           <NInput v-model:value="formData.endpoint" placeholder="可选，用于 S3 兼容存储" />
         </NFormItem>
-        <NFormItem label="指定 Bucket">
-          <NInput v-model:value="formData.bucket" placeholder="可选，无 ListBuckets 权限时填写" />
+        <NFormItem label="指定 Bucket" required>
+          <NInput v-model:value="formData.bucket" placeholder="如：bjs-s3-mdm-prod-community-app" />
+          <template #feedback>
+            必填。填写后只在该 Bucket 内浏览/上传/删除，连接测试走桶级探测，无需 s3:ListAllMyBuckets 权限。
+          </template>
         </NFormItem>
         <NFormItem label="CDN 域名">
           <NInput v-model:value="formData.cdnDomain" placeholder="可选，如：cdn.example.com" />

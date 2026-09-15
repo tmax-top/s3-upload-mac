@@ -27,9 +27,24 @@ const accountStore = useAccountStore()
 const { currentBucket, currentPrefix, objects, isLoadingObjects, breadcrumbs, isTruncated, selectedObject, continuationToken } = storeToRefs(s3Store)
 const { currentAccount } = storeToRefs(accountStore)
 
-// 搜索
+// 目标前缀（回车 / 点击「跳转」直接进入该前缀）
+const prefixInput = ref('')
+
+// 搜索（仅搜索「当前目录」这一层，不跨目录、不扫全桶）
 const searchText = ref('')
-const targetPrefix = ref('')
+const searchResults = ref<S3Object[]>([])
+const isSearching = ref(false)
+const searchHitLimit = ref(false)
+const SEARCH_LIMIT = 500 // 命中上限，避免结果过多
+const SEARCH_MAX_PAGES = 20 // 当前目录条目过多时最多翻 20 页（2 万条）
+let searchSeq = 0
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+// 是否处于搜索模式
+const isSearchMode = computed(() => searchText.value.trim().length > 0)
+
+// 表格实际展示的数据：搜索模式展示搜索结果，否则展示当前目录列表
+const displayObjects = computed(() => (isSearchMode.value ? searchResults.value : objects.value))
 
 // 新建文件夹弹窗
 const showNewFolderModal = ref(false)
@@ -37,78 +52,99 @@ const newFolderName = ref('')
 const isCreatingFolder = ref(false)
 const isDeleting = ref(false)
 
-// 过滤后的对象列表
-const filteredObjects = computed(() => {
-  console.log('[filteredObjects] objects.value:', objects.value?.length, objects.value)
-  if (!searchText.value) return objects.value
-  const search = searchText.value.toLowerCase()
-  return objects.value.filter(obj => obj.key.toLowerCase().includes(search))
-})
+// 取文件扩展名（基于最后一段路径，避免把目录名当成扩展名）
+function getExt(key: string): string {
+  const base = key.replace(/\/$/, '').split('/').pop() || ''
+  const idx = base.lastIndexOf('.')
+  if (idx <= 0) return '-'
+  return base.slice(idx + 1).toUpperCase()
+}
+
+// 名称单元格渲染（名称 = key 去掉当前前缀，搜索模式下高亮命中关键字）
+function renderName(row: S3Object) {
+  const raw = row.key.replace(currentPrefix.value, '').replace(/\/$/, '')
+
+  // 搜索模式下高亮命中关键字
+  const keyword = isSearchMode.value ? searchText.value.trim() : ''
+  const hitIndex = keyword ? raw.toLowerCase().indexOf(keyword.toLowerCase()) : -1
+  let content: any = raw
+  if (hitIndex >= 0) {
+    content = [
+      raw.slice(0, hitIndex),
+      h('mark', {
+        style: 'background: #FDE68A; color: #92400E; padding: 0 1px; border-radius: 2px;'
+      }, raw.slice(hitIndex, hitIndex + keyword.length)),
+      raw.slice(hitIndex + keyword.length)
+    ]
+  }
+
+  const icon = row.isFolder ? FolderOutline : getFileIcon(row.key)
+  return h('div', {
+    style: { display: 'flex', alignItems: 'center', gap: '8px' }
+  }, [
+    h(NIcon, { size: 18, color: row.isFolder ? '#F59E0B' : '#64748B' }, { default: () => h(icon) }),
+    h(NText, null, { default: () => content })
+  ])
+}
 
 // 表格列定义
-const columns = [
-  {
-    title: '名称',
-    key: 'key',
-    ellipsis: { tooltip: true },
-    render(row: S3Object) {
-      const name = row.key.replace(currentPrefix.value, '').replace(/\/$/, '')
-      const icon = row.isFolder ? FolderOutline : getFileIcon(row.key)
-      return h('div', { 
-        style: { display: 'flex', alignItems: 'center', gap: '8px' }
-      }, [
-        h(NIcon, { size: 18, color: row.isFolder ? '#F59E0B' : '#64748B' }, { default: () => h(icon) }),
-        h(NText, null, { default: () => name })
-      ])
+const columns = (() => {
+  return [
+    {
+      title: '名称',
+      key: 'key',
+      ellipsis: { tooltip: true },
+      render(row: S3Object) {
+        return renderName(row)
+      }
+    },
+    {
+      title: '类型',
+      key: 'type',
+      width: 100,
+      render(row: S3Object) {
+        if (row.isFolder) return '文件夹'
+        return getExt(row.key)
+      }
+    },
+    {
+      title: '大小',
+      key: 'size',
+      width: 100,
+      render(row: S3Object) {
+        if (row.isFolder) return '-'
+        return formatSize(row.size)
+      }
+    },
+    {
+      title: '修改时间',
+      key: 'lastModified',
+      width: 180,
+      render(row: S3Object) {
+        if (row.isFolder) return '-'
+        return formatDate(row.lastModified)
+      }
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 80,
+      render(row: S3Object) {
+        return h(NButton, {
+          quaternary: true,
+          circle: true,
+          size: 'small',
+          onClick: (e: Event) => {
+            e.stopPropagation()
+            confirmDelete(row)
+          }
+        }, {
+          icon: () => h(NIcon, { color: '#EF4444' }, { default: () => h(TrashOutline) })
+        })
+      }
     }
-  },
-  {
-    title: '类型',
-    key: 'type',
-    width: 100,
-    render(row: S3Object) {
-      if (row.isFolder) return '文件夹'
-      const ext = row.key.split('.').pop()?.toUpperCase() || '-'
-      return ext
-    }
-  },
-  {
-    title: '大小',
-    key: 'size',
-    width: 100,
-    render(row: S3Object) {
-      if (row.isFolder) return '-'
-      return formatSize(row.size)
-    }
-  },
-  {
-    title: '修改时间',
-    key: 'lastModified',
-    width: 180,
-    render(row: S3Object) {
-      if (row.isFolder) return '-'
-      return formatDate(row.lastModified)
-    }
-  },
-  {
-    title: '操作',
-    key: 'actions',
-    width: 80,
-    render(row: S3Object) {
-      return h(NButton, {
-        quaternary: true,
-        circle: true,
-        size: 'small',
-        onClick: (e: Event) => {
-          e.stopPropagation()
-          confirmDelete(row)
-        }
-      }, {
-        icon: () => h(NIcon, { color: '#EF4444' }, { default: () => h(TrashOutline) })
-      })
-    }
-  }
-]
+  ]
+})()
 
 // 获取文件图标
 function getFileIcon(key: string) {
@@ -138,6 +174,8 @@ function formatDate(dateStr: string): string {
 
 // 监听 Bucket 变化，加载对象
 watch(currentBucket, async (bucket) => {
+  resetSearch()
+  prefixInput.value = ''
   if (bucket) {
     await loadObjects()
   }
@@ -145,6 +183,7 @@ watch(currentBucket, async (bucket) => {
 
 // 监听前缀变化，加载对象
 watch(currentPrefix, async () => {
+  resetSearch()
   if (currentBucket.value) {
     await loadObjects()
   }
@@ -213,6 +252,8 @@ async function loadMore() {
 // 点击行
 function handleRowClick(row: S3Object) {
   if (row.isFolder) {
+    // 进入子目录会切换搜索范围，先进子目录前退出搜索
+    resetSearch()
     s3Store.navigateInto(row.key)
   } else {
     s3Store.selectObject(row)
@@ -221,7 +262,119 @@ function handleRowClick(row: S3Object) {
 
 // 点击面包屑
 function handleBreadcrumbClick(prefix: string) {
+  resetSearch()
   s3Store.setCurrentPrefix(prefix)
+}
+
+// 回到 Bucket 根目录
+function goRoot() {
+  resetSearch()
+  if (currentPrefix.value) {
+    s3Store.setCurrentPrefix('')
+  } else {
+    loadObjects()
+  }
+}
+
+// 目标前缀：回车 / 点击「跳转」直接进入该前缀（相当于以该前缀重新 List）
+function handlePrefixGo() {
+  if (!currentBucket.value) {
+    message.warning('请先选择 Bucket')
+    return
+  }
+
+  let prefix = prefixInput.value.trim().replace(/^\/+/, '')
+  if (prefix) {
+    prefix = prefix.endsWith('/') ? prefix : prefix + '/'
+  }
+
+  resetSearch()
+
+  if (prefix === currentPrefix.value) {
+    // 前缀没变化时 watch 不会触发，手动刷新
+    loadObjects()
+  } else {
+    s3Store.setCurrentPrefix(prefix)
+  }
+
+  message.success(prefix ? `已跳转到前缀：${prefix}` : '已回到 Bucket 根目录')
+}
+
+// 退出搜索模式
+function resetSearch() {
+  searchSeq++
+  if (searchTimer) clearTimeout(searchTimer)
+  isSearching.value = false
+  searchHitLimit.value = false
+  searchResults.value = []
+  searchText.value = ''
+}
+
+// 搜索输入变化：防抖后触发当前目录搜索
+watch(searchText, (val) => {
+  const keyword = val.trim()
+  searchSeq++
+  if (searchTimer) clearTimeout(searchTimer)
+
+  if (!keyword) {
+    searchResults.value = []
+    isSearching.value = false
+    searchHitLimit.value = false
+    return
+  }
+
+  isSearching.value = true
+  const seq = searchSeq
+  searchTimer = setTimeout(() => runSearch(keyword, seq), 300)
+})
+
+/**
+ * 搜索「当前目录」这一层（带 delimiter，不递归子目录、不扫全桶）
+ *
+ * 之所以仍在服务端翻页拉取，而不是直接过滤已在表格里的 objects：
+ * 目录列表首屏只加载 100 条，如果目标排在第 2 页之后，
+ * 纯客户端过滤就会「搜不出东西」。
+ */
+async function runSearch(keyword: string, seq: number) {
+  if (!currentAccount.value || !currentBucket.value) return
+  const account = currentAccount.value
+  const bucket = currentBucket.value
+  const prefix = currentPrefix.value
+  const kw = keyword.toLowerCase()
+  const matched: S3Object[] = []
+
+  searchHitLimit.value = false
+  try {
+    let token: string | undefined = undefined
+    let pages = 0
+    do {
+      // delimiter 由 ListObjects 内部带上，只返回当前层级的条目
+      const result: ListObjectsResponse = await listObjects(account, bucket, prefix, token, 1000)
+      if (seq !== searchSeq) return // 已有更新的搜索，丢弃本次结果
+      for (const item of result.objects) {
+        // 只比对「名称」（key 去掉当前前缀），否则关键字命中前缀时会全表匹配
+        const name = item.key.slice(prefix.length)
+        if (name.toLowerCase().includes(kw)) {
+          matched.push(item)
+          if (matched.length >= SEARCH_LIMIT) {
+            searchHitLimit.value = true
+            break
+          }
+        }
+      }
+      token = result.continuationToken
+      pages++
+    } while (token && !searchHitLimit.value && pages < SEARCH_MAX_PAGES)
+
+    if (seq !== searchSeq) return
+    searchResults.value = matched
+  } catch (e: any) {
+    if (seq === searchSeq) {
+      message.error('搜索失败: ' + (e.message || e))
+    }
+  } finally {
+    if (seq === searchSeq) isSearching.value = false
+  }
 }
 
 // 上传文件
@@ -244,8 +397,8 @@ async function handleUploadFiles() {
     // 添加上传任务
     for (const filePath of files) {
       const fileName = filePath.split('/').pop() || filePath.split('\\').pop() || 'file'
-      const prefix = targetPrefix.value || currentPrefix.value
-      const s3Key = prefix + fileName
+      // 上传目标位置 = 当前浏览目录（即面包屑所在位置）
+      const s3Key = currentPrefix.value + fileName
       
       uploadStore.addTask({
         fileName,
@@ -287,7 +440,8 @@ async function handleUploadFolder() {
     
     // 获取文件夹名作为前缀
     const folderName = folderPath.split('/').pop() || folderPath.split('\\').pop() || 'folder'
-    const basePrefix = targetPrefix.value || currentPrefix.value
+    // 上传目标位置 = 当前浏览目录（即面包屑所在位置）
+    const basePrefix = currentPrefix.value
     
     // 添加上传任务
     for (const file of files) {
@@ -465,17 +619,29 @@ async function handleDelete(obj: S3Object) {
           </NButton>
         </NSpace>
         
-        <NSpace>
+        <NSpace align="center" :wrap="false">
           <NInput
-            v-model:value="targetPrefix"
-            placeholder="目标前缀（可选）"
+            v-model:value="prefixInput"
+            placeholder="目标前缀（回车跳转）"
             style="width: 200px;"
             size="small"
-          />
+            clearable
+            @keyup.enter="handlePrefixGo"
+          >
+            <template #prefix>
+              <NIcon><FolderOpenOutline /></NIcon>
+            </template>
+          </NInput>
+          <NButton size="small" @click="handlePrefixGo">
+            <template #icon>
+              <NIcon><ChevronForwardOutline /></NIcon>
+            </template>
+            跳转
+          </NButton>
           <NInput
             v-model:value="searchText"
-            placeholder="搜索..."
-            style="width: 180px;"
+            placeholder="搜索当前目录..."
+            style="width: 200px;"
             size="small"
             clearable
           >
@@ -489,7 +655,7 @@ async function handleDelete(obj: S3Object) {
       <!-- 面包屑导航 -->
       <div class="breadcrumb-bar">
         <NBreadcrumb>
-          <NBreadcrumbItem @click="s3Store.setCurrentPrefix('')">
+          <NBreadcrumbItem @click="goRoot">
             <NIcon><FolderOutline /></NIcon>
             {{ currentBucket }}
           </NBreadcrumbItem>
@@ -503,12 +669,24 @@ async function handleDelete(obj: S3Object) {
         </NBreadcrumb>
       </div>
       
+      <!-- 搜索状态条 -->
+      <div v-if="isSearchMode" class="search-banner">
+        <NText depth="2" style="font-size: 12px;">
+          在「{{ currentPrefix || currentBucket }}」中搜索
+          <NText strong>{{ searchText.trim() }}</NText>，命中
+          <NText strong>{{ searchResults.length }}</NText> 条
+          <span v-if="isSearching"> · 搜索中…</span>
+          <span v-else-if="searchHitLimit"> · 已达 {{ SEARCH_LIMIT }} 条上限，结果可能不完整</span>
+        </NText>
+        <NButton text size="small" @click="resetSearch">退出搜索</NButton>
+      </div>
+
       <!-- 对象列表 -->
       <div class="object-list">
-        <NSpin :show="isLoadingObjects" class="object-list-spin">
+        <NSpin :show="isLoadingObjects || isSearching" class="object-list-spin">
         <NDataTable
             :columns="columns"
-            :data="filteredObjects"
+            :data="displayObjects"
             :row-key="(row: S3Object) => row.key"
             :row-props="(row: S3Object) => ({
               style: { cursor: 'pointer' },
@@ -519,11 +697,15 @@ async function handleDelete(obj: S3Object) {
             size="small"
             flex-height
             class="object-table"
-          />
+          >
+            <template #empty>
+              <NEmpty :description="isSearchMode ? '没有匹配的对象' : '暂无数据'" />
+            </template>
+          </NDataTable>
         </NSpin>
         
-        <!-- 加载更多 -->
-        <div v-if="isTruncated" class="load-more">
+        <!-- 加载更多（搜索模式下不分页，结果已在一次搜索中聚合） -->
+        <div v-if="isTruncated && !isSearchMode" class="load-more">
           <NButton text @click="loadMore">
             <NIcon><ChevronForwardOutline /></NIcon>
             加载更多
@@ -581,6 +763,19 @@ async function handleDelete(obj: S3Object) {
 
 .breadcrumb-bar :deep(.n-breadcrumb-item) {
   cursor: pointer;
+}
+
+.search-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  margin-bottom: 8px;
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  border-radius: 6px;
+  flex-shrink: 0;
 }
 
 .object-list {
